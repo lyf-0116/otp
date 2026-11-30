@@ -226,12 +226,8 @@ func Generate(opts GenerateOpts) (*otp.Key, error) {
 	v.Set("algorithm", opts.Algorithm.String())
 	v.Set("digits", opts.Digits.String())
 
-	u := url.URL{
-		Scheme:   "otpauth",
-		Host:     "hotp",
-		Path:     "/" + opts.Issuer + ":" + opts.AccountName,
-		RawQuery: internal.EncodeQuery(v),
-	}
+	label := otp.EscapeLabel(opts.Issuer) + ":" + otp.EscapeLabel(opts.AccountName)
+	otpauthURL := "otpauth://hotp/" + label + "?" + internal.EncodeQuery(v)
 
-	return otp.NewKeyFromURL(u.String())
+	return otp.NewKeyFromURL(otpauthURL)
 }

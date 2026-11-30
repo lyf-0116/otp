@@ -48,7 +48,7 @@
 //
 //	// Now Validate that the user's successfully added the passcode.
 //	passcode := promptForPasscode()
-//	valid := totp.Validate(passcode, key.Secret())
+//	valid := totp.Validate(passcode, key)
 //
 //	if valid {
 //		// User successfully used their TOTP, save it to your backend!
@@ -63,7 +63,7 @@
 //	passcode := promptForPasscode()
 //	secret := getSecret("alice@example.com")
 //
-//	valid := totp.Validate(passcode, secret)
+//	valid, err := totp.ValidateCustom(passcode, secret, time.Now().UTC(), totp.ValidateOpts{})
 //
 //	if valid {
 //		// Success! continue login process.

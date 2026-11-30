@@ -34,16 +34,20 @@ import (
 // Validate a TOTP using the current time.
 // A shortcut for ValidateCustom, Validate uses a configuration
 // that is compatible with Google-Authenticator and most clients.
-func Validate(passcode string, secret string) bool {
+//
+// All validation parameters (period, digits, algorithm and encoder) are
+// derived from the Key instead of being hard-coded to the 30 second defaults.
+func Validate(passcode string, key *otp.Key) bool {
 	rv, _ := ValidateCustom(
 		passcode,
-		secret,
+		key.Secret(),
 		time.Now().UTC(),
 		ValidateOpts{
-			Period:    30,
+			Period:    uint(key.Period()),
 			Skew:      1,
-			Digits:    otp.DigitsSix,
-			Algorithm: otp.AlgorithmSHA1,
+			Digits:    key.Digits(),
+			Algorithm: key.Algorithm(),
+			Encoder:   key.Encoder(),
 		},
 	)
 	return rv
@@ -199,12 +203,8 @@ func Generate(opts GenerateOpts) (*otp.Key, error) {
 	v.Set("algorithm", opts.Algorithm.String())
 	v.Set("digits", opts.Digits.String())
 
-	u := url.URL{
-		Scheme:   "otpauth",
-		Host:     "totp",
-		Path:     "/" + opts.Issuer + ":" + opts.AccountName,
-		RawQuery: internal.EncodeQuery(v),
-	}
+	label := otp.EscapeLabel(opts.Issuer) + ":" + otp.EscapeLabel(opts.AccountName)
+	otpauthURL := "otpauth://totp/" + label + "?" + internal.EncodeQuery(v)
 
-	return otp.NewKeyFromURL(u.String())
+	return otp.NewKeyFromURL(otpauthURL)
 }

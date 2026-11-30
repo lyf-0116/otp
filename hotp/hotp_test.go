@@ -199,4 +199,13 @@ func TestGenerate(t *testing.T) {
 	sec, err := b32NoPadding.DecodeString(k.Secret())
 	require.NoError(t, err, "Secret was not valid base32")
 	require.Equal(t, sec, []byte("helloworld"), "Specified Secret was not kept")
+
+	k, err = Generate(GenerateOpts{
+		Issuer:      "Acme:Prod",
+		AccountName: "Prod:alice",
+	})
+	require.NoError(t, err, "generate HOTP with colons in label")
+	require.Equal(t, "Acme:Prod", k.Issuer(), "Extracting Issuer")
+	require.Equal(t, "Prod:alice", k.AccountName(), "Extracting Account Name")
+	require.Contains(t, k.String(), "Acme%3AProd:Prod%3Aalice")
 }

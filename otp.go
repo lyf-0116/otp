@@ -22,6 +22,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/sha512"
+	"encoding/base32"
 	"errors"
 	"fmt"
 	"hash"
@@ -36,6 +37,12 @@ import (
 
 // Error when attempting to convert the secret from base32 to raw bytes.
 var ErrValidateSecretInvalidBase32 = errors.New("Decoding of secret as base32 failed.")
+
+// Error when an otpauth URL does not carry a secret parameter.
+var ErrSecretMissing = errors.New("otpauth URL missing 'secret' parameter")
+
+// Error when an otpauth URL carries an unsupported algorithm parameter.
+var ErrAlgorithmInvalid = errors.New("otpauth URL has an unsupported 'algorithm' parameter")
 
 // The user provided passcode length was not expected.
 var ErrValidateInputInvalidLength = errors.New("Input length unexpected")
@@ -65,10 +72,83 @@ func NewKeyFromURL(orig string) (*Key, error) {
 		return nil, err
 	}
 
+	q := u.Query()
+
+	secret := q.Get("secret")
+	if secret == "" {
+		return nil, ErrSecretMissing
+	}
+
+	// Secrets are unpadded, upper case base32 per the Key-Uri-Format; mirror
+	// the lenient decoding used during validation so malformed secrets are
+	// rejected at parse time instead of surfacing as empty secrets.
+	decodedSecret := strings.ToUpper(strings.TrimSpace(secret))
+	if n := len(decodedSecret) % 8; n != 0 {
+		decodedSecret = decodedSecret + strings.Repeat("=", 8-n)
+	}
+	if _, err := base32.StdEncoding.DecodeString(decodedSecret); err != nil {
+		return nil, ErrValidateSecretInvalidBase32
+	}
+
+	switch strings.ToLower(q.Get("algorithm")) {
+	case "", "sha1", "sha256", "sha512", "md5":
+	default:
+		return nil, ErrAlgorithmInvalid
+	}
+
 	return &Key{
 		orig: s,
 		url:  u,
 	}, nil
+}
+
+// AlgorithmFromName maps the lowercase algorithm name used in otpauth URLs
+// to an Algorithm. Unknown and empty values resolve to the default (SHA1).
+func AlgorithmFromName(name string) Algorithm {
+	switch strings.ToLower(name) {
+	case "md5":
+		return AlgorithmMD5
+	case "sha256":
+		return AlgorithmSHA256
+	case "sha512":
+		return AlgorithmSHA512
+	default:
+		return AlgorithmSHA1
+	}
+}
+
+// EscapeLabel percent-escapes a single otpauth label component (an issuer or
+// an account name). Unlike url.PathEscape, the ':' separator is escaped too,
+// so labels containing colons round-trip through parsing without ambiguity.
+func EscapeLabel(in string) string {
+	return strings.ReplaceAll(url.PathEscape(in), ":", "%3A")
+}
+
+// splitLabel splits an otpauth label path on the first unescaped colon.
+// Legacy URIs never escaped colons, so an unescaped colon keeps the original
+// first-colon behavior while escaped colons remain part of the issuer name.
+func splitLabel(escapedPath string) (issuer string, accountName string) {
+	p := strings.TrimPrefix(escapedPath, "/")
+
+	i := strings.Index(p, ":")
+	if i == -1 {
+		if accountName, err := url.PathUnescape(p); err == nil {
+			return "", accountName
+		}
+		return "", p
+	}
+
+	issuer, err := url.PathUnescape(p[:i])
+	if err != nil {
+		issuer = p[:i]
+	}
+
+	accountName, err = url.PathUnescape(p[i+1:])
+	if err != nil {
+		accountName = p[i+1:]
+	}
+
+	return issuer, accountName
 }
 
 func (k *Key) String() string {
@@ -108,26 +188,14 @@ func (k *Key) Issuer() string {
 		return issuer
 	}
 
-	p := strings.TrimPrefix(k.url.Path, "/")
-	i := strings.Index(p, ":")
-
-	if i == -1 {
-		return ""
-	}
-
-	return p[:i]
+	issuer, _ = splitLabel(k.url.EscapedPath())
+	return issuer
 }
 
 // AccountName returns the name of the user's account.
 func (k *Key) AccountName() string {
-	p := strings.TrimPrefix(k.url.Path, "/")
-	i := strings.Index(p, ":")
-
-	if i == -1 {
-		return p
-	}
-
-	return p[i+1:]
+	_, accountName := splitLabel(k.url.EscapedPath())
+	return accountName
 }
 
 // Secret returns the opaque secret for this Key.
@@ -163,19 +231,7 @@ func (k *Key) Digits() Digits {
 
 // Algorithm returns the algorithm used or the default (SHA1).
 func (k *Key) Algorithm() Algorithm {
-	q := k.url.Query()
-
-	a := strings.ToLower(q.Get("algorithm"))
-	switch a {
-	case "md5":
-		return AlgorithmMD5
-	case "sha256":
-		return AlgorithmSHA256
-	case "sha512":
-		return AlgorithmSHA512
-	default:
-		return AlgorithmSHA1
-	}
+	return AlgorithmFromName(k.url.Query().Get("algorithm"))
 }
 
 // Encoder returns the encoder used or the default ("")

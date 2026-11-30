@@ -160,6 +160,15 @@ func TestGenerate(t *testing.T) {
 	sec, err := b32NoPadding.DecodeString(k.Secret())
 	require.NoError(t, err, "Secret wa not valid base32")
 	require.Equal(t, sec, []byte("helloworld"), "Specified Secret was not kept")
+
+	k, err = Generate(GenerateOpts{
+		Issuer:      "Acme:Prod",
+		AccountName: "Prod:alice",
+	})
+	require.NoError(t, err, "generate TOTP with colons in label")
+	require.Equal(t, "Acme:Prod", k.Issuer(), "Extracting Issuer")
+	require.Equal(t, "Prod:alice", k.AccountName(), "Extracting Account Name")
+	require.Contains(t, k.String(), "Acme%3AProd:Prod%3Aalice")
 }
 
 func TestGoogleLowerCaseSecret(t *testing.T) {
@@ -172,8 +181,26 @@ func TestGoogleLowerCaseSecret(t *testing.T) {
 	code, err := GenerateCode(w.Secret(), n)
 	require.NoError(t, err)
 
-	valid := Validate(code, w.Secret())
+	valid := Validate(code, w)
 	require.True(t, valid)
+}
+
+func TestValidateUsesKeyPeriod(t *testing.T) {
+	w, err := otp.NewKeyFromURL(`otpauth://totp/Acme:alice?secret=JBSWY3DPEHPK3PXP&issuer=Acme&period=60&algorithm=sha256&digits=8`)
+	require.NoError(t, err)
+	require.Equal(t, uint64(60), w.Period())
+
+	n := time.Now().UTC()
+	code, err := GenerateCodeCustom(w.Secret(), n, ValidateOpts{
+		Period:    uint(w.Period()),
+		Digits:    w.Digits(),
+		Algorithm: w.Algorithm(),
+	})
+	require.NoError(t, err)
+
+	// A code produced for the 60 second period must validate even though the
+	// old hard-coded 30 second period would derive a different counter.
+	require.True(t, Validate(code, w))
 }
 
 func TestSteamSecret(t *testing.T) {
