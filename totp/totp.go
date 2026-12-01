@@ -34,8 +34,8 @@ import (
 // Validate a TOTP using the current time.
 // A shortcut for ValidateCustom, Validate uses a configuration
 // that is compatible with Google-Authenticator and most clients.
-func Validate(passcode string, secret string) bool {
-	rv, _ := ValidateCustom(
+func Validate(passcode string, secret string) (uint64, bool) {
+	hitCounter, rv, _ := ValidateCustom(
 		passcode,
 		secret,
 		time.Now().UTC(),
@@ -46,7 +46,7 @@ func Validate(passcode string, secret string) bool {
 			Algorithm: otp.AlgorithmSHA1,
 		},
 	)
-	return rv
+	return hitCounter, rv
 }
 
 // GenerateCode creates a TOTP token using the current time.
@@ -98,7 +98,13 @@ func GenerateCodeCustom(secret string, t time.Time, opts ValidateOpts) (passcode
 
 // ValidateCustom validates a TOTP given a user specified time and custom options.
 // Most users should use Validate() to provide an interpolatable TOTP experience.
-func ValidateCustom(passcode string, secret string, t time.Time, opts ValidateOpts) (bool, error) {
+//
+// On success it returns the HOTP counter the passcode matched, true and a
+// nil error. Replay protection is shared with HOTP: a passcode whose
+// matched counter has already been consumed for the secret (by an earlier
+// request, including a concurrent one) is rejected even if it still falls
+// inside the configured skew window. On failure the returned counter is 0.
+func ValidateCustom(passcode string, secret string, t time.Time, opts ValidateOpts) (uint64, bool, error) {
 	if opts.Period == 0 {
 		opts.Period = 30
 	}
@@ -106,28 +112,34 @@ func ValidateCustom(passcode string, secret string, t time.Time, opts ValidateOp
 	counters := []uint64{}
 	counter := int64(math.Floor(float64(t.Unix()) / float64(opts.Period)))
 
+	// Try the window from the oldest counter to the newest. Matching the
+	// oldest valid counter first avoids skipping over counters when the
+	// same passcode happens to be produced by adjacent periods, and keeps
+	// the replay-protection state advancing by the smallest step possible.
+	for i := int(opts.Skew); i >= 1; i-- {
+		counters = append(counters, uint64(counter-int64(i)))
+	}
 	counters = append(counters, uint64(counter))
 	for i := 1; i <= int(opts.Skew); i++ {
 		counters = append(counters, uint64(counter+int64(i)))
-		counters = append(counters, uint64(counter-int64(i)))
 	}
 
 	for _, counter := range counters {
-		rv, err := hotp.ValidateCustom(passcode, counter, secret, hotp.ValidateOpts{
+		hitCounter, rv, err := hotp.ValidateCustom(passcode, counter, secret, hotp.ValidateOpts{
 			Digits:    opts.Digits,
 			Algorithm: opts.Algorithm,
 			Encoder:   opts.Encoder,
 		})
 		if err != nil {
-			return false, err
+			return 0, false, err
 		}
 
-		if rv == true {
-			return true, nil
+		if rv {
+			return hitCounter, true, nil
 		}
 	}
 
-	return false, nil
+	return 0, false, nil
 }
 
 // GenerateOpts provides options for Generate().  The default values

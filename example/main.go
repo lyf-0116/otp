@@ -69,7 +69,7 @@ func main() {
 	// Now Validate that the user's successfully added the passcode.
 	fmt.Println("Validating TOTP...")
 	passcode := promptForPasscode()
-	valid := totp.Validate(passcode, key.Secret())
+	_, valid := totp.Validate(passcode, key.Secret())
 	if valid {
 		println("Valid passcode!")
 		os.Exit(0)

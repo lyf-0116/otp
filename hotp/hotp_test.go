@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"encoding/base32"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -52,9 +54,10 @@ var (
 
 // Test values from http://tools.ietf.org/html/rfc4226#appendix-D
 func TestValidateRFCMatrix(t *testing.T) {
+	otp.ResetValidationStates()
 
 	for _, tx := range rfcMatrixTCs {
-		valid, err := ValidateCustom(tx.TOTP, tx.Counter, tx.Secret,
+		hitCounter, valid, err := ValidateCustom(tx.TOTP, tx.Counter, tx.Secret,
 			ValidateOpts{
 				Digits:    otp.DigitsSix,
 				Algorithm: tx.Mode,
@@ -63,6 +66,8 @@ func TestValidateRFCMatrix(t *testing.T) {
 			"unexpected error totp=%s mode=%v counter=%v", tx.TOTP, tx.Mode, tx.Counter)
 		require.True(t, valid,
 			"unexpected totp failure totp=%s mode=%v counter=%v", tx.TOTP, tx.Mode, tx.Counter)
+		require.Equal(t, tx.Counter, hitCounter,
+			"matched counter should be returned totp=%s mode=%v counter=%v", tx.TOTP, tx.Mode, tx.Counter)
 	}
 }
 
@@ -92,9 +97,10 @@ func TestGenerateCodeCustom(t *testing.T){
 }
 
 func TestValidateInvalid(t *testing.T) {
+	otp.ResetValidationStates()
 	secSha1 := base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))
 
-	valid, err := ValidateCustom("foo", 11, secSha1,
+	_, valid, err := ValidateCustom("foo", 11, secSha1,
 		ValidateOpts{
 			Digits:    otp.DigitsSix,
 			Algorithm: otp.AlgorithmSHA1,
@@ -102,7 +108,7 @@ func TestValidateInvalid(t *testing.T) {
 	require.Equal(t, otp.ErrValidateInputInvalidLength, err, "Expected Invalid length error.")
 	require.Equal(t, false, valid, "Valid should be false when we have an error.")
 
-	valid, err = ValidateCustom("foo", 11, secSha1,
+	_, valid, err = ValidateCustom("foo", 11, secSha1,
 		ValidateOpts{
 			Digits:    otp.DigitsEight,
 			Algorithm: otp.AlgorithmSHA1,
@@ -110,7 +116,7 @@ func TestValidateInvalid(t *testing.T) {
 	require.Equal(t, otp.ErrValidateInputInvalidLength, err, "Expected Invalid length error.")
 	require.Equal(t, false, valid, "Valid should be false when we have an error.")
 
-	valid, err = ValidateCustom("000000", 11, secSha1,
+	_, valid, err = ValidateCustom("000000", 11, secSha1,
 		ValidateOpts{
 			Digits:    otp.DigitsSix,
 			Algorithm: otp.AlgorithmSHA1,
@@ -118,13 +124,14 @@ func TestValidateInvalid(t *testing.T) {
 	require.NoError(t, err, "Expected no error.")
 	require.Equal(t, false, valid, "Valid should be false.")
 
-	valid = Validate("000000", 11, secSha1)
+	_, valid = Validate("000000", 11, secSha1)
 	require.Equal(t, false, valid, "Valid should be false.")
 }
 
 // This tests for issue #10 - secrets without padding
 func TestValidatePadding(t *testing.T) {
-	valid, err := ValidateCustom("831097", 0, "JBSWY3DPEHPK3PX",
+	otp.ResetValidationStates()
+	_, valid, err := ValidateCustom("831097", 0, "JBSWY3DPEHPK3PX",
 		ValidateOpts{
 			Digits:    otp.DigitsSix,
 			Algorithm: otp.AlgorithmSHA1,
@@ -134,7 +141,8 @@ func TestValidatePadding(t *testing.T) {
 }
 
 func TestValidateLowerCaseSecret(t *testing.T) {
-	valid, err := ValidateCustom("831097", 0, "jbswy3dpehpk3px",
+	otp.ResetValidationStates()
+	_, valid, err := ValidateCustom("831097", 0, "jbswy3dpehpk3px",
 		ValidateOpts{
 			Digits:    otp.DigitsSix,
 			Algorithm: otp.AlgorithmSHA1,
@@ -199,4 +207,83 @@ func TestGenerate(t *testing.T) {
 	sec, err := b32NoPadding.DecodeString(k.Secret())
 	require.NoError(t, err, "Secret was not valid base32")
 	require.Equal(t, sec, []byte("helloworld"), "Specified Secret was not kept")
+}
+
+// A passcode accepted once must not be accepted again for the same secret,
+// and validation must report the counter it matched.
+func TestValidateReplay(t *testing.T) {
+	otp.ResetValidationStates()
+
+	secret := base32.StdEncoding.EncodeToString([]byte("replay-protection-secret"))
+	passcode, err := GenerateCodeCustom(secret, 5, ValidateOpts{
+		Digits:    otp.DigitsSix,
+		Algorithm: otp.AlgorithmSHA1,
+	})
+	require.NoError(t, err)
+
+	hitCounter, valid, err := ValidateCustom(passcode, 5, secret, ValidateOpts{
+		Digits:    otp.DigitsSix,
+		Algorithm: otp.AlgorithmSHA1,
+	})
+	require.NoError(t, err)
+	require.True(t, valid, "first use of the passcode should succeed")
+	require.Equal(t, uint64(5), hitCounter, "matched counter should be returned")
+
+	hitCounter, valid, err = ValidateCustom(passcode, 5, secret, ValidateOpts{
+		Digits:    otp.DigitsSix,
+		Algorithm: otp.AlgorithmSHA1,
+	})
+	require.NoError(t, err)
+	require.False(t, valid, "replayed passcode must be rejected")
+	require.Equal(t, uint64(0), hitCounter, "no counter should be returned on rejection")
+
+	nextPasscode, err := GenerateCodeCustom(secret, 6, ValidateOpts{
+		Digits:    otp.DigitsSix,
+		Algorithm: otp.AlgorithmSHA1,
+	})
+	require.NoError(t, err)
+
+	_, valid, err = ValidateCustom(nextPasscode, 6, secret, ValidateOpts{
+		Digits:    otp.DigitsSix,
+		Algorithm: otp.AlgorithmSHA1,
+	})
+	require.NoError(t, err)
+	require.True(t, valid, "a passcode for a higher counter should still succeed")
+}
+
+// Concurrent requests presenting the same passcode must have exactly one
+// winner: shared state keyed by secret is advanced atomically.
+func TestValidateConcurrentReplay(t *testing.T) {
+	otp.ResetValidationStates()
+
+	secret := base32.StdEncoding.EncodeToString([]byte("concurrent-replay-secret"))
+	passcode, err := GenerateCodeCustom(secret, 7, ValidateOpts{
+		Digits:    otp.DigitsSix,
+		Algorithm: otp.AlgorithmSHA1,
+	})
+	require.NoError(t, err)
+
+	opts := ValidateOpts{
+		Digits:    otp.DigitsSix,
+		Algorithm: otp.AlgorithmSHA1,
+	}
+
+	const goroutines = 32
+	var wg sync.WaitGroup
+	var winners int64
+
+	wg.Add(goroutines)
+	for i := 0; i < goroutines; i++ {
+		go func() {
+			defer wg.Done()
+			_, valid, err := ValidateCustom(passcode, 7, secret, opts)
+			assert.NoError(t, err)
+			if valid {
+				atomic.AddInt64(&winners, 1)
+			}
+		}()
+	}
+	wg.Wait()
+
+	require.Equal(t, int64(1), winners, "exactly one concurrent request may consume the passcode")
 }

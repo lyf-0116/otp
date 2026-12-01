@@ -38,8 +38,8 @@ const debug = false
 // Validate a HOTP passcode given a counter and secret.
 // This is a shortcut for ValidateCustom, with parameters that
 // are compataible with Google-Authenticator.
-func Validate(passcode string, counter uint64, secret string) bool {
-	rv, _ := ValidateCustom(
+func Validate(passcode string, counter uint64, secret string) (uint64, bool) {
+	hitCounter, rv, _ := ValidateCustom(
 		passcode,
 		counter,
 		secret,
@@ -48,7 +48,7 @@ func Validate(passcode string, counter uint64, secret string) bool {
 			Algorithm: otp.AlgorithmSHA1,
 		},
 	)
-	return rv
+	return hitCounter, rv
 }
 
 // ValidateOpts provides options for ValidateCustom().
@@ -146,23 +146,32 @@ func GenerateCodeCustom(secret string, counter uint64, opts ValidateOpts) (passc
 
 // ValidateCustom validates an HOTP with customizable options. Most users should
 // use Validate().
-func ValidateCustom(passcode string, counter uint64, secret string, opts ValidateOpts) (bool, error) {
+//
+// On success it returns the counter the passcode matched, true and a nil
+// error, and atomically records that counter for the secret. A passcode
+// matching a counter equal to or lower than a counter already recorded for
+// the same secret is treated as a replay and rejected, even when the
+// passcode itself is correct. On failure the returned counter is 0.
+func ValidateCustom(passcode string, counter uint64, secret string, opts ValidateOpts) (uint64, bool, error) {
 	passcode = strings.TrimSpace(passcode)
 
 	if len(passcode) != opts.Digits.Length() {
-		return false, otp.ErrValidateInputInvalidLength
+		return 0, false, otp.ErrValidateInputInvalidLength
 	}
 
 	otpstr, err := GenerateCodeCustom(secret, counter, opts)
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
 
 	if subtle.ConstantTimeCompare([]byte(otpstr), []byte(passcode)) == 1 {
-		return true, nil
+		if !otp.ValidationStateForSecret(secret).CheckAndClaim(counter) {
+			return 0, false, nil
+		}
+		return counter, true, nil
 	}
 
-	return false, nil
+	return 0, false, nil
 }
 
 // GenerateOpts provides options for .Generate()

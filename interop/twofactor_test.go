@@ -44,7 +44,7 @@ func TestTwoFactor(t *testing.T) {
 	code := tf.OTP()
 	require.NotEmpty(t, code)
 
-	valid, err := totp.ValidateCustom(code, key.Secret(),
+	_, valid, err := totp.ValidateCustom(code, key.Secret(),
 		time.Now().UTC(),
 		totp.ValidateOpts{
 			Period:    30,

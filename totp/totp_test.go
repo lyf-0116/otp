@@ -70,8 +70,9 @@ var (
 // this only took a few hours of head/desk interaction to figure out.
 //
 func TestValidateRFCMatrix(t *testing.T) {
+	otp.ResetValidationStates()
 	for _, tx := range rfcMatrixTCs {
-		valid, err := ValidateCustom(tx.TOTP, tx.Secret, time.Unix(tx.TS, 0).UTC(),
+		_, valid, err := ValidateCustom(tx.TOTP, tx.Secret, time.Unix(tx.TS, 0).UTC(),
 			ValidateOpts{
 				Digits:    otp.DigitsEight,
 				Algorithm: tx.Mode,
@@ -96,26 +97,45 @@ func TestGenerateRFCTCs(t *testing.T) {
 }
 
 func TestValidateSkew(t *testing.T) {
+	otp.ResetValidationStates()
+
 	secSha1 := base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))
 
-	tests := []tc{
-		{29, "94287082", otp.AlgorithmSHA1, secSha1},
-		{59, "94287082", otp.AlgorithmSHA1, secSha1},
-		{61, "94287082", otp.AlgorithmSHA1, secSha1},
+	opts := ValidateOpts{
+		Digits:    otp.DigitsEight,
+		Algorithm: otp.AlgorithmSHA1,
+		Skew:      1,
 	}
 
-	for _, tx := range tests {
-		valid, err := ValidateCustom(tx.TOTP, tx.Secret, time.Unix(tx.TS, 0).UTC(),
-			ValidateOpts{
-				Digits:    otp.DigitsEight,
-				Algorithm: tx.Mode,
-				Skew:      1,
-			})
-		require.NoError(t, err,
-			"unexpected error totp=%s mode=%v ts=%v", tx.TOTP, tx.Mode, tx.TS)
-		require.True(t, valid,
-			"unexpected totp failure totp=%s mode=%v ts=%v", tx.TOTP, tx.Mode, tx.TS)
-	}
+	// "94287082" is the passcode for counter 1. With a skew of 1 it is
+	// accepted at 29s (one period early), 59s (current period) and 61s
+	// (one period late) -- but only the first request may consume it.
+	replayed := "94287082"
+
+	hitCounter, valid, err := ValidateCustom(replayed, secSha1, time.Unix(29, 0).UTC(), opts)
+	require.NoError(t, err, "first use of the passcode should not error")
+	require.True(t, valid, "first use of the passcode should succeed")
+	require.Equal(t, uint64(1), hitCounter, "the matched counter should be returned")
+
+	// The same passcode, still inside the skew window, must be rejected:
+	// its counter has already been consumed.
+	_, valid, err = ValidateCustom(replayed, secSha1, time.Unix(59, 0).UTC(), opts)
+	require.NoError(t, err, "replayed passcode should not error")
+	require.False(t, valid, "replayed passcode inside the skew window must be rejected")
+
+	_, valid, err = ValidateCustom(replayed, secSha1, time.Unix(61, 0).UTC(), opts)
+	require.NoError(t, err, "replayed passcode should not error")
+	require.False(t, valid, "replayed passcode inside the skew window must be rejected")
+
+	// A passcode for a fresh, higher counter must still validate and
+	// advance the recorded counter. Counter 2 is current at 89s.
+	nextPasscode, err := GenerateCodeCustom(secSha1, time.Unix(89, 0).UTC(), opts)
+	require.NoError(t, err)
+
+	hitCounter, valid, err = ValidateCustom(nextPasscode, secSha1, time.Unix(89, 0).UTC(), opts)
+	require.NoError(t, err, "fresh passcode should not error")
+	require.True(t, valid, "a passcode for a higher counter should succeed")
+	require.Equal(t, uint64(2), hitCounter, "the new matched counter should be returned")
 }
 
 func TestGenerate(t *testing.T) {
@@ -163,6 +183,7 @@ func TestGenerate(t *testing.T) {
 }
 
 func TestGoogleLowerCaseSecret(t *testing.T) {
+	otp.ResetValidationStates()
 	w, err := otp.NewKeyFromURL(`otpauth://totp/Google%3Afoo%40example.com?secret=qlt6vmy6svfx4bt4rpmisaiyol6hihca&issuer=Google`)
 	require.NoError(t, err)
 	sec := w.Secret()
@@ -172,11 +193,12 @@ func TestGoogleLowerCaseSecret(t *testing.T) {
 	code, err := GenerateCode(w.Secret(), n)
 	require.NoError(t, err)
 
-	valid := Validate(code, w.Secret())
+	_, valid := Validate(code, w.Secret())
 	require.True(t, valid)
 }
 
 func TestSteamSecret(t *testing.T) {
+	otp.ResetValidationStates()
 	w, err := otp.NewKeyFromURL(`otpauth://totp/username%20steam:username?secret=qlt6vmy6svfx4bt4rpmisaiyol6hihca&period=30&digits=5&issuer=username%20steam&encoder=steam`)
 	require.NoError(t, err)
 	require.Equal(t, "qlt6vmy6svfx4bt4rpmisaiyol6hihca", w.Secret())
@@ -194,7 +216,7 @@ func TestSteamSecret(t *testing.T) {
 
 	require.Len(t, code, w.Digits().Length())
 
-	valid, err := ValidateCustom(code, w.Secret(), n, opts)
+	_, valid, err := ValidateCustom(code, w.Secret(), n, opts)
 	require.NoError(t, err)
 	require.True(t, valid)
 }
